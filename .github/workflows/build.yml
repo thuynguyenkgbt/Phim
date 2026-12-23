@@ -1,0 +1,273 @@
+package com.movieweb.player;
+
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.*;
+import android.webkit.*;
+import android.widget.*;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.webkit.WebViewAssetLoader;
+import java.util.regex.Pattern;
+
+public class PlayerActivity extends AppCompatActivity {
+
+    private WebView webView;
+    private String url;
+    private int currentMode = 0; // 0=Fit 1=Stretch 2=Fill 3=Full
+    private static final String[] MODES = {"Fit", "Stretch", "Fill", "Full"};
+
+    // Regex chặn quảng cáo
+    private static final String[] AD_PATTERNS = {
+        ".*doubleclick\\.net.*",
+        ".*googlesyndication.*",
+        ".*googleadservices.*",
+        ".*adservice\\.google.*",
+        ".*\\.ads\\..*",
+        ".*/ads?/.*",
+        ".*popads.*",
+        ".*popcash.*",
+        ".*propellerads.*",
+        ".*adsterra.*",
+        ".*exoclick.*",
+        ".*juicyads.*",
+        ".*/banner\\d*\\.(js|css).*",
+        ".*/ad[_-]?banner.*",
+        ".*/ads\\.js.*"
+    };
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        url = getIntent().getStringExtra("url");
+        if (url == null) { finish(); return; }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+
+        // Toolbar
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(0xFF222222);
+        bar.setPadding(8, 8, 8, 8);
+
+        Spinner spMode = new Spinner(this);
+        ArrayAdapter<String> sa = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_dropdown_item, MODES);
+        spMode.setAdapter(sa);
+        spMode.setLayoutParams(new LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(spMode);
+
+        addButton(bar, "Native", v -> playNative());
+        addButton(bar, "Embed", v -> playEmbed());
+        addButton(bar, "MX", v -> openMX());
+        addButton(bar, "Back", v -> { if (webView.canGoBack()) webView.goBack(); });
+
+        root.addView(bar);
+
+        webView = new WebView(this);
+        webView.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(webView);
+
+        setContentView(root);
+
+        spMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                currentMode = pos;
+                applyMode();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+
+        setupWebView();
+        webView.loadUrl(url);
+    }
+
+    private void addButton(LinearLayout bar, String text, View.OnClickListener l) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextColor(Color.WHITE);
+        btn.setBackgroundColor(0xFF444444);
+        btn.setPadding(16, 8, 16, 8);
+        btn.setOnClickListener(l);
+        bar.addView(btn);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void setupWebView() {
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setSupportMultipleWindows(false);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setUserAgentString(s.getUserAgentString()
+            .replace("; wv", "").replace("Version/4.0", ""));
+
+        // Chặn popup
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onCreateWindow(WebView view, boolean isDialog,
+                                                    boolean isUserGesture, android.os.Message resultMsg) {
+                return false; // chặn popup
+            }
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                request.deny();
+            }
+        });
+
+        // Chặn quảng cáo
+        webView.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                String u = r.getUrl().toString();
+                if (isAdUrl(u)) return true;
+                if (u.startsWith("intent://")) {
+                    try {
+                        Intent i = Intent.parseUri(u, Intent.URI_INTENT_SCHEME);
+                        startActivity(i);
+                    } catch (Exception e) {}
+                    return true;
+                }
+                return false;
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                String u = r.getUrl().toString();
+                if (isAdUrl(u)) {
+                    return new WebResourceResponse("text/plain", "utf-8",
+                        new java.io.ByteArrayInputStream(new byte[0]));
+                }
+                return null;
+            }
+            @Override public void onPageFinished(WebView v, String u) {
+                injectAdBlockJS(v);
+            }
+        });
+    }
+
+    private boolean isAdUrl(String u) {
+        String low = u.toLowerCase();
+        for (String p : AD_PATTERNS) {
+            if (Pattern.matches(p, low)) return true;
+        }
+        return false;
+    }
+
+    // Inject CSS + JS để chặn quảng cáo & scale video
+    private void injectAdBlockJS(WebView v) {
+        String js =
+            "(function(){" +
+            "var css='video,iframe{max-width:100%!important;}'+" +
+            "'[id*=ad],[class*=ad],[id*=banner],[class*=banner]{" +
+            "display:none!important;visibility:hidden!important;}" +
+            "'[id*=popup],[class*=popup]{display:none!important;}'+" +
+            "'ins.adsbygoogle{display:none!important;}';" +
+            "var st=document.createElement('style');st.innerHTML=css;" +
+            "document.head&&document.head.appendChild(st);" +
+            // Chặn window.open
+            "window.open=function(){return null;};" +
+            // Chặn alert/confirm
+            "window.alert=function(){};" +
+            "window.confirm=function(){return false;};" +
+            // Chặn sự kiện click mở tab mới
+            "document.addEventListener('click',function(e){" +
+            "var t=e.target;while(t){if(t.tagName==='A'&&" +
+            "(t.target==='_blank'||(t.href&&t.href.indexOf('javascript:')===0))){" +
+            "e.preventDefault();}t=t.parentElement;}},true);" +
+            // Áp dụng scale video
+            "var vs=document.querySelectorAll('video');" +
+            "vs.forEach(function(v){v.style.width='100%';v.style.height='100%';" +
+            "v.style.objectFit='" + getObjectFit() + "';});" +
+            "})();";
+        v.evaluateJavascript(js, null);
+    }
+
+    private String getObjectFit() {
+        switch (currentMode) {
+            case 0: return "contain";   // Fit
+            case 1: return "fill";      // Stretch
+            case 2: return "cover";     // Fill (crop)
+            case 3: return "cover";     // Full
+            default: return "contain";
+        }
+    }
+
+    private void applyMode() {
+        webView.evaluateJavascript(
+            "(function(){" +
+            "var fit='" + getObjectFit() + "';" +
+            "document.querySelectorAll('video').forEach(function(v){" +
+            "v.style.objectFit=fit;v.style.width='100%';v.style.height='100%';});" +
+            "})();", null);
+    }
+
+    // Native Player: phát HTML5 video trong trang
+    private void playNative() {
+        webView.evaluateJavascript(
+            "(function(){" +
+            "var v=document.querySelector('video');" +
+            "if(v){v.play();}else{" +
+            "var ifr=document.querySelector('iframe');" +
+            "if(ifr)ifr.contentWindow.postMessage('play','*');}" +
+            "})();", null);
+    }
+
+    // Embed Player: nhúng iframe toàn màn hình
+    private void playEmbed() {
+        webView.evaluateJavascript(
+            "(function(){" +
+            "var ifr=document.querySelector('iframe');" +
+            "if(ifr){ifr.style.position='fixed';ifr.style.top='0';" +
+            "ifr.style.left='0';ifr.style.width='100vw';" +
+            "ifr.style.height='100vh';ifr.style.zIndex='9999';}" +
+            "})();", null);
+    }
+
+    // MX Player: gửi URL video tìm được cho MX Player
+    private void openMX() {
+        webView.evaluateJavascript(
+            "(function(){var s=document.querySelector('video source');" +
+            "var v=document.querySelector('video');" +
+            "return (s?s.src:(v?v.src:''));})();",
+            value -> {
+                String vurl = value != null ? value.replace("\"", "") : "";
+                if (vurl.isEmpty() || vurl.equals("null")) {
+                    Toast.makeText(this, "Không tìm thấy link video — thử app dùng iframe",
+                        Toast.LENGTH_LONG).show();
+                    // fallback: mở URL trang bằng MX
+                    vurl = url;
+                }
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(Uri.parse(vurl), "video/*");
+                i.setPackage("com.mxtech.videoplayer.ad");
+                try {
+                    startActivity(i);
+                } catch (Exception e) {
+                    // MX chưa cài → mở bằng trình phát mặc định
+                    i.setPackage(null);
+                    try {
+                        startActivity(Intent.createChooser(i, "Chọn trình phát"));
+                    } catch (Exception ex) {
+                        Toast.makeText(this, "Không có trình phát", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+}
